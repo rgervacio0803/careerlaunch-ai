@@ -4,6 +4,9 @@ import { getPlans, passDaysLeft, startCheckout } from "../utils/billing";
 
 function balanceText(billing) {
   const days = passDaysLeft(billing?.passExpiresAt);
+  if (days > 365) {
+    return "You have unlimited access. Start as many applications as you like.";
+  }
   if (days) {
     const until = new Date(billing.passExpiresAt).toLocaleDateString("en-US", {
       month: "long",

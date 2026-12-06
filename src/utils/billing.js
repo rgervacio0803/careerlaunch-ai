@@ -34,6 +34,7 @@ export function passDaysLeft(passExpiresAt) {
 export function balanceLabel(billing) {
   if (!billing?.enabled) return "";
   const days = passDaysLeft(billing.passExpiresAt);
+  if (days > 365) return "Unlimited access";
   if (days) return `Pass: ${days} day${days === 1 ? "" : "s"} left`;
   const total = billing.credits + (billing.freeAvailable ? 1 : 0);
   if (billing.freeAvailable && !billing.credits) return "1 free application";
