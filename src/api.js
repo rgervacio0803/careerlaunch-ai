@@ -52,7 +52,11 @@ export async function apiRequest(path, fields = {}, file = null) {
   }
 
   if (!response.ok) {
-    throw new Error(data.error || "Something went wrong. Please try again.");
+    const error = new Error(data.error || "Something went wrong. Please try again.");
+    error.status = response.status;
+    // e.g. "payment_required" when the user has no applications left.
+    error.code = data.code || "";
+    throw error;
   }
 
   return data;
