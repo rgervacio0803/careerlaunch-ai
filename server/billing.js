@@ -169,7 +169,12 @@ async function getBalance(userId) {
 
 // Adds a paid checkout session to the user's balance (once per session).
 async function grantSession(session) {
-  if (session.payment_status !== "paid") return { granted: false, paid: false };
+  // "no_payment_required": a 100%-off promo code (free accounts you give out).
+  const settled =
+    session.status === "complete" &&
+    (session.payment_status === "paid" ||
+      session.payment_status === "no_payment_required");
+  if (!settled) return { granted: false, paid: false };
 
   const userId = session.client_reference_id || session.metadata?.userId;
   const planId = session.metadata?.plan;
