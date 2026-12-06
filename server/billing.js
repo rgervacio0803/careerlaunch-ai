@@ -290,11 +290,14 @@ function registerBillingRoutes(app, { requireUser, clientUrls }) {
     const unlock = await rpc("start_application", { p_user: req.user.id });
     if (!unlock) return paymentRequired(res);
 
+    // The application is already unlocked; don't lose it if the balance
+    // can't be read right now.
+    const balance = await getBalance(req.user.id).catch(() => null);
     res.json({
       enabled: true,
       unlockId: unlock.unlockId,
       source: unlock.source,
-      balance: await getBalance(req.user.id),
+      balance,
     });
   });
 
