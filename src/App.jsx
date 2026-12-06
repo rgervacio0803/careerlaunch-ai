@@ -21,6 +21,12 @@ import {
   downloadResumePdf,
 } from "./utils/pdf";
 import { downloadCoverLetterDocx, downloadResumeDocx } from "./utils/docx";
+import {
+  balanceLabel,
+  confirmPayment,
+  getBillingStatus,
+  startApplication,
+} from "./utils/billing";
 
 import "./App.css";
 import "./styles/base.css";
@@ -38,6 +44,7 @@ import ResetPassword from "./components/ResetPassword";
 import Landing from "./components/Landing";
 import MyApplications from "./components/MyApplications";
 import FindJobs from "./components/FindJobs";
+import Plans from "./components/Plans";
 import WizardHeader from "./components/Wizard/WizardHeader";
 import UploadStep from "./components/Wizard/UploadStep";
 import JobMatchStep from "./components/Wizard/JobMatchStep";
@@ -70,7 +77,8 @@ function App() {
   );
   const [showLanding, setShowLanding] = useSessionState("showLanding", true);
 
-  // Which screen is showing once logged in: "applications" or "wizard".
+  // Which screen is showing once logged in:
+  // "applications", "wizard", "jobs" or "plans".
   const [view, setView] = useSessionState("view", "applications");
   // The saved application this wizard is working on (null until saved).
   const [applicationId, setApplicationId] = useSessionState(
@@ -78,6 +86,15 @@ function App() {
     null,
   );
   const [saveStatus, setSaveStatus] = useState("");
+  // Payments: the user's balance ({ enabled: false } while payments are off),
+  // and the unlocked application this wizard is using.
+  const [billing, setBilling] = useState(null);
+  const [unlockId, setUnlockId] = useSessionState("unlockId", null);
+  const [plansNotice, setPlansNotice] = useState(() =>
+    new URLSearchParams(window.location.search).get("payment") === "cancelled"
+      ? { type: "", text: "Checkout cancelled. You weren't charged." }
+      : null,
+  );
 
   // Wizard progress (kept across refreshes in this tab)
   const [currentStep, setCurrentStep] = useSessionState("step", 1);
@@ -161,6 +178,49 @@ function App() {
     return () => subscription.unsubscribe();
   }, []);
 
+  // Balance for the top bar; also handles coming back from Stripe checkout.
+  useEffect(() => {
+    if (!user) return;
+
+    const params = new URLSearchParams(window.location.search);
+    const payment = params.get("payment");
+    const sessionId = params.get("session_id");
+
+    if (payment) {
+      window.history.replaceState(null, "", window.location.pathname);
+      setShowLanding(false);
+      setView("plans");
+    }
+
+    if (payment === "success" && sessionId) {
+      confirmPayment(sessionId)
+        .then((data) => {
+          if (data.balance) setBilling(data.balance);
+          setPlansNotice(
+            data.paid
+              ? {
+                  type: "success",
+                  text: `Payment received, thank you! ${data.plan} ${
+                    data.plan?.includes("Pass") ? "is active" : "added to your account"
+                  }.`,
+                }
+              : {
+                  type: "",
+                  text: "Your payment is still processing. Your balance will update in a minute.",
+                },
+          );
+        })
+        .catch((confirmError) =>
+          setPlansNotice({ type: "error", text: confirmError.message }),
+        );
+      return;
+    }
+
+    getBillingStatus()
+      .then(setBilling)
+      .catch(() => setBilling(null));
+  }, [user, setShowLanding, setView]);
+
   // Each new step starts at the top of the page.
   useEffect(() => {
     window.scrollTo({ top: 0 });
@@ -188,6 +248,7 @@ function App() {
     companyName,
     jobDescription,
     jobUrl,
+    unlockId,
     result,
     resumeInsights,
     rewritePlan,
@@ -267,6 +328,43 @@ function App() {
     ]
       .filter(Boolean)
       .join("\n\n");
+  }
+
+  // The unlocked application for AI steps. The first AI step of a new
+  // application uses the pass, the free application or one credit.
+  async function ensureUnlock() {
+    if (unlockId) return unlockId;
+    if (billing && !billing.enabled) return null;
+
+    const data = await startApplication();
+    if (!data.enabled) {
+      setBilling({ enabled: false });
+      return null;
+    }
+    setUnlockId(data.unlockId);
+    if (data.balance) setBilling(data.balance);
+    return data.unlockId;
+  }
+
+  // Shows plans when the user is out of applications; otherwise the error.
+  function handleRequestError(requestError) {
+    if (requestError.code === "payment_required") {
+      setError("");
+      setPlansNotice({
+        type: "",
+        text: "You've used your free application. Choose a plan to analyze this job. Everything you've entered is saved.",
+      });
+      getBillingStatus().then(setBilling).catch(() => {});
+      setView("plans");
+      return;
+    }
+    setError(requestError.message);
+  }
+
+  function openPlans() {
+    setError("");
+    setPlansNotice(null);
+    setView("plans");
   }
 
   async function parseResume({ file = null, text = "", next = "job" }) {
@@ -379,7 +477,12 @@ function App() {
     setError("");
 
     try {
-      const fields = { resumeText, jobDescription: jobDetailsText() };
+      const unlock = await ensureUnlock();
+      const fields = {
+        resumeText,
+        jobDescription: jobDetailsText(),
+        unlockId: unlock,
+      };
 
       const [analysis, insights] = await Promise.all([
         apiRequest("/analyze", fields),
@@ -396,7 +499,7 @@ function App() {
 
       goToStep(3);
     } catch (requestError) {
-      setError(requestError.message);
+      handleRequestError(requestError);
     } finally {
       setLoading(false);
     }
@@ -418,6 +521,7 @@ function App() {
 
     try {
       const data = await apiRequest("/rewrite-plan", {
+        unlockId: await ensureUnlock(),
         resumeText,
         jobDescription: jobDetailsText(),
         resumeInsights,
@@ -428,7 +532,7 @@ function App() {
       await wait(600);
       goToStep(5);
     } catch (requestError) {
-      setError(requestError.message);
+      handleRequestError(requestError);
     } finally {
       clearInterval(progressTimer);
       setIsBuildingRewritePlan(false);
@@ -451,6 +555,7 @@ function App() {
 
     try {
       const data = await apiRequest("/rewrite", {
+        unlockId: await ensureUnlock(),
         resumeText,
         jobDescription: jobDetailsText(),
         rewritePlan,
@@ -472,7 +577,7 @@ function App() {
       setShowOptimizationComplete(false);
       goToStep(6);
     } catch (requestError) {
-      setError(requestError.message);
+      handleRequestError(requestError);
     } finally {
       clearInterval(progressTimer);
       setIsOptimizingResume(false);
@@ -498,6 +603,7 @@ function App() {
 
     try {
       const data = await apiRequest("/cover-letter", {
+        unlockId: await ensureUnlock(),
         resumeText: latestResumeText,
         jobDescription: `${jobDetailsText()}\n\nHiring Manager: ${
           hiringManager.trim() || "Not provided"
@@ -510,7 +616,7 @@ function App() {
       showToast(regenerate ? "Cover letter updated!" : "Cover letter ready!");
       goToStep(7);
     } catch (requestError) {
-      setError(requestError.message);
+      handleRequestError(requestError);
     } finally {
       setLoading(false);
     }
@@ -530,6 +636,7 @@ function App() {
 
     try {
       const data = await apiRequest("/interview", {
+        unlockId: await ensureUnlock(),
         resumeText: latestResumeText,
         jobDescription: jobDetailsText(),
       });
@@ -537,7 +644,7 @@ function App() {
       setInterviewQuestions(data);
       goToStep(8);
     } catch (requestError) {
-      setError(requestError.message);
+      handleRequestError(requestError);
     } finally {
       setLoading(false);
     }
@@ -574,6 +681,7 @@ function App() {
     setCompanyName("");
     setJobDescription("");
     setJobUrl("");
+    setUnlockId(null);
     setHiringManager("");
     setCoverLetterDate(todayLabel());
     setSelectedTemplate("modern");
@@ -609,6 +717,7 @@ function App() {
       setCompanyName(saved.companyName || "");
       setJobDescription(saved.jobDescription || "");
       setJobUrl(saved.jobUrl || "");
+      setUnlockId(saved.unlockId || null);
       setResult(saved.result || null);
       setResumeInsights(saved.resumeInsights || null);
       setRewritePlan(saved.rewritePlan || null);
@@ -656,6 +765,7 @@ function App() {
 
     resetWizard();
     clearSessionState();
+    setBilling(null);
     setView("applications");
     setShowLanding(true);
   }
@@ -721,6 +831,11 @@ function App() {
                 : "Couldn't save. Check your connection."}
           </span>
         )}
+        {billing?.enabled && view !== "plans" && (
+          <button type="button" className="balance-chip" onClick={openPlans}>
+            {balanceLabel(billing)}
+          </button>
+        )}
         <button
           type="button"
           className="back-home-btn"
@@ -758,7 +873,23 @@ function App() {
         <RewritePlanProgress currentStep={rewritePlanStep} />
       )}
 
-      {view === "jobs" ? (
+      {view === "plans" ? (
+        <main className="container">
+          <Plans
+            billing={billing}
+            notice={plansNotice}
+            onContinue={
+              result || jobDescription.trim()
+                ? () => {
+                    setPlansNotice(null);
+                    setView("wizard");
+                  }
+                : null
+            }
+            continueLabel="Continue My Application →"
+          />
+        </main>
+      ) : view === "jobs" ? (
         <main className="container">
           <FindJobs
             resumeText={resumeText.trim()}

@@ -36,14 +36,26 @@ npm start              # http://localhost:5000
 - In Supabase → Authentication → URL Configuration, set the Site URL to the frontend URL so confirmation emails link to the right place.
 - Never commit `.env`, `.env.local` or `server/.env`; they are already in `.gitignore`.
 
-## Turning on payments later
+## Payments
 
-Stripe code is in `server/index.js` but off (`ENABLE_PAYMENTS=false`). Before turning it on:
+Every account gets one free application. After that, users buy a credit pack
+or a 30-day pass with Stripe Checkout (one-time payments, no subscription).
+An "application" is one job: the ATS analysis, optimized resume, cover letter
+and interview prep. Job matches and the tracker are always free.
 
-1. Save each user's plan from the webhook (`checkout.session.completed`, `customer.subscription.updated` / `deleted`), for example in a Supabase `profiles` table.
-2. Enforce free-plan limits on the server using that saved plan.
-3. Bring back the Pro checkout button on the landing page and handle `?payment=success`.
-4. Add a link to Stripe's Customer Portal so users can cancel.
+Payments stay off (everything free) until `ENABLE_PAYMENTS=true`. To turn them on:
+
+1. Run `supabase/migrations/20261205_add_payments.sql` in the Supabase SQL Editor.
+2. In Stripe, create three products, each with a one-time price: 3 Applications,
+   10 Applications, and 30-Day Pass. Prices are read from Stripe, so change them there.
+3. In Stripe, add a webhook endpoint `<server URL>/webhook` for
+   `checkout.session.completed` and `checkout.session.async_payment_succeeded`.
+4. On the server, set `ENABLE_PAYMENTS=true`, `STRIPE_SECRET_KEY`,
+   `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PACK3`, `STRIPE_PRICE_PACK10`,
+   `STRIPE_PRICE_PASS30` and `SUPABASE_SECRET_KEY` (server only).
+
+If any of these settings is missing, the server logs which one and keeps payments off.
+Refunds are done in the Stripe dashboard; they don't remove credits automatically.
 
 ## Scripts
 

@@ -1,7 +1,37 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import PlanCards from "./PlanCards";
+import { getPlans, startCheckout } from "../utils/billing";
 
 function Landing({ onStart, isLoggedIn, onLogOut }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  // Paid plans once payments are turned on; until then everything is free.
+  const [plans, setPlans] = useState([]);
+  const [busyPlan, setBusyPlan] = useState("");
+  const paymentsOn = plans.length > 0;
+
+  useEffect(() => {
+    let cancelled = false;
+    getPlans()
+      .then((data) => !cancelled && data.enabled && setPlans(data.plans || []))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function choosePlan(planId) {
+    if (planId === "free" || !isLoggedIn) {
+      onStart();
+      return;
+    }
+    setBusyPlan(planId);
+    try {
+      await startCheckout(planId);
+    } catch {
+      setBusyPlan("");
+      onStart();
+    }
+  }
 
   return (
     <div className="landing-page">
@@ -320,73 +350,91 @@ function Landing({ onStart, isLoggedIn, onLogOut }) {
 
         <h2>Choose the Plan That Works for You</h2>
 
-        <p className="section-subtitle">
-          CareerLaunch AI is free during early access. Pro is coming soon.
-        </p>
+        {paymentsOn ? (
+          <>
+            <p className="section-subtitle">
+              Try your first application free. After that, pay once. No
+              subscription, nothing renews.
+            </p>
+            <PlanCards
+              plans={plans}
+              showFree
+              onSelect={choosePlan}
+              busyPlan={busyPlan}
+            />
+          </>
+        ) : (
+          <>
+          <p className="section-subtitle">
+            CareerLaunch AI is free during early access. Pro is coming soon.
+          </p>
 
-        <div className="pricing-grid">
-          <div className="pricing-card">
-            <p className="pricing-plan-name">Free</p>
+          <div className="pricing-grid">
+            <div className="pricing-card">
+              <p className="pricing-plan-name">Free</p>
 
-            <div className="pricing-price">
-              <span className="pricing-dollar">$0</span>
+              <div className="pricing-price">
+                <span className="pricing-dollar">$0</span>
+              </div>
+
+              <p className="pricing-description">
+                Everything is included while CareerLaunch AI is in early access.
+              </p>
+
+              <ul className="pricing-features">
+                <li>✓ ATS score and keyword analysis</li>
+                <li>✓ Resume insights and rewrite plan</li>
+                <li>✓ AI resume optimization</li>
+                <li>✓ All resume templates and PDF downloads</li>
+                <li>✓ Tailored cover letters</li>
+                <li>✓ Personalized interview preparation</li>
+              </ul>
+
+              <button
+                className="pricing-button pricing-button-free"
+                onClick={onStart}
+              >
+                Get Started Free
+              </button>
             </div>
 
-            <p className="pricing-description">
-              Everything is included while CareerLaunch AI is in early access.
-            </p>
+            <div className="pricing-card pricing-card-pro">
+              <div className="pricing-popular">Coming Soon</div>
 
-            <ul className="pricing-features">
-              <li>✓ ATS score and keyword analysis</li>
-              <li>✓ Resume insights and rewrite plan</li>
-              <li>✓ AI resume optimization</li>
-              <li>✓ All resume templates and PDF downloads</li>
-              <li>✓ Tailored cover letters</li>
-              <li>✓ Personalized interview preparation</li>
-            </ul>
+              <p className="pricing-plan-name">CareerLaunch Pro</p>
 
-            <button
-              className="pricing-button pricing-button-free"
-              onClick={onStart}
-            >
-              Get Started Free
-            </button>
-          </div>
+              <div className="pricing-price">
+                <span className="pricing-dollar">$14.99</span>
+                <span className="pricing-period">/month</span>
+              </div>
 
-          <div className="pricing-card pricing-card-pro">
-            <div className="pricing-popular">Coming Soon</div>
+              <p className="pricing-description">
+                Everything you need to optimize your applications and prepare for
+                interviews.
+              </p>
 
-            <p className="pricing-plan-name">CareerLaunch Pro</p>
+              <ul className="pricing-features">
+                <li>✓ Unlimited resume analyses</li>
+                <li>✓ Full AI resume optimization</li>
+                <li>✓ All professional resume templates</li>
+                <li>✓ Unlimited PDF downloads</li>
+                <li>✓ Tailored cover letters</li>
+                <li>✓ Personalized interview preparation</li>
+                <li>✓ Optimize for multiple job descriptions</li>
+              </ul>
 
-            <div className="pricing-price">
-              <span className="pricing-dollar">$14.99</span>
-              <span className="pricing-period">/month</span>
+              <button
+                type="button"
+                className="pricing-button pricing-button-pro"
+                disabled
+              >
+                Coming Soon
+              </button>
             </div>
-
-            <p className="pricing-description">
-              Everything you need to optimize your applications and prepare for
-              interviews.
-            </p>
-
-            <ul className="pricing-features">
-              <li>✓ Unlimited resume analyses</li>
-              <li>✓ Full AI resume optimization</li>
-              <li>✓ All professional resume templates</li>
-              <li>✓ Unlimited PDF downloads</li>
-              <li>✓ Tailored cover letters</li>
-              <li>✓ Personalized interview preparation</li>
-              <li>✓ Optimize for multiple job descriptions</li>
-            </ul>
-
-            <button
-              type="button"
-              className="pricing-button pricing-button-pro"
-              disabled
-            >
-              Coming Soon
-            </button>
           </div>
-        </div>
+      
+          </>
+        )}
       </section>
       {/* FAQ SECTION */}
       <section className="landing-faq" id="faq">
@@ -411,17 +459,20 @@ function Landing({ onStart, isLoggedIn, onLogOut }) {
           <details className="faq-item">
             <summary>Can I use CareerLaunch AI for free?</summary>
             <p>
-              Yes. Every feature is free while CareerLaunch AI is in early
-              access. You only need an account.
+              {paymentsOn
+                ? "Yes. Your first full application is free: ATS analysis, optimized resume, cover letter and interview prep. Job matches and the job tracker are always free."
+                : "Yes. Every feature is free while CareerLaunch AI is in early access. You only need an account."}
             </p>
           </details>
 
           <details className="faq-item">
-            <summary>What does the Pro plan include?</summary>
+            <summary>
+              {paymentsOn ? "How do paid plans work?" : "What does the Pro plan include?"}
+            </summary>
             <p>
-              CareerLaunch Pro is coming soon. It will add unlimited analyses
-              and support for optimizing your resume for multiple job
-              descriptions.
+              {paymentsOn
+                ? "Buy a pack of applications (they never expire) or a 30-Day Pass for unlimited applications. Each is a one-time payment through Stripe's secure checkout. There's no subscription to cancel."
+                : "CareerLaunch Pro is coming soon. It will add unlimited analyses and support for optimizing your resume for multiple job descriptions."}
             </p>
           </details>
 

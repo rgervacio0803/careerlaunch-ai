@@ -8,6 +8,7 @@ const mammoth = require("mammoth");
 const PDFParser = require("pdf2json");
 const { rateLimit } = require("express-rate-limit");
 const { createClient } = require("@supabase/supabase-js");
+const { requireUnlock, registerBillingRoutes } = require("./billing");
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -19,7 +20,6 @@ const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
 const MAX_RESUME_CHARS = 30000;
 const MAX_JOB_CHARS = 20000;
 const AI_REQUESTS_PER_HOUR = Number(process.env.AI_REQUESTS_PER_HOUR || 60);
-const PAYMENTS_ENABLED = process.env.ENABLE_PAYMENTS === "true";
 // Job recommendations (optional): JSearch by OpenWeb Ninja.
 const JSEARCH_API_KEY = process.env.JSEARCH_API_KEY || "";
 const JSEARCH_API_URL =
@@ -104,6 +104,8 @@ const aiLimiter = rateLimit({
 
 // Every AI endpoint: logged-in user, rate limit, then at most one file.
 const aiRoute = [requireUser, aiLimiter, upload.single("resume")];
+// AI steps of an application: also need the application unlocked (payments).
+const applicationRoute = [...aiRoute, requireUnlock];
 
 function safeDecodeText(text = "") {
   try {
@@ -339,56 +341,10 @@ function structuredResumeToPlainText(resume) {
 }
 
 // ---------------------------------------------------------------------------
-// Payments (off until ENABLE_PAYMENTS=true)
+// Payments (off unless ENABLE_PAYMENTS=true; see billing.js)
 // ---------------------------------------------------------------------------
 
-if (PAYMENTS_ENABLED) {
-  const Stripe = require("stripe");
-  const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
-
-  app.post(
-    "/webhook",
-    express.raw({ type: "application/json" }),
-    (req, res) => {
-      let event;
-
-      try {
-        event = stripe.webhooks.constructEvent(
-          req.body,
-          req.headers["stripe-signature"],
-          process.env.STRIPE_WEBHOOK_SECRET,
-        );
-      } catch (error) {
-        console.error("Webhook signature verification failed:", error.message);
-        return res.status(400).send("Webhook signature verification failed.");
-      }
-
-      // TODO before charging: save the user's plan (event.data.object.client_reference_id)
-      // for checkout.session.completed and customer.subscription.updated/deleted.
-      console.log("Stripe event received:", event.type);
-
-      res.json({ received: true });
-    },
-  );
-
-  app.post(
-    "/create-checkout-session",
-    requireUser,
-    express.json(),
-    async (req, res) => {
-      const session = await stripe.checkout.sessions.create({
-        mode: "subscription",
-        line_items: [{ price: process.env.STRIPE_PRICE_ID, quantity: 1 }],
-        client_reference_id: req.user.id,
-        customer_email: req.user.email,
-        success_url: `${CLIENT_URLS[0]}/?payment=success`,
-        cancel_url: `${CLIENT_URLS[0]}/?payment=cancelled`,
-      });
-
-      res.json({ url: session.url });
-    },
-  );
-}
+registerBillingRoutes(app, { requireUser, clientUrls: CLIENT_URLS });
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -433,7 +389,7 @@ ${resumeText}
   res.json({ ...profile, resumeText });
 });
 
-app.post("/analyze", ...aiRoute, async (req, res) => {
+app.post("/analyze", ...applicationRoute, async (req, res) => {
   const resumeText = requireResume(await getResumeText(req));
   const jobDescription = requireJob(req.body.jobDescription);
 
@@ -491,7 +447,7 @@ ${jobDescription}
   });
 });
 
-app.post("/resume-insights", ...aiRoute, async (req, res) => {
+app.post("/resume-insights", ...applicationRoute, async (req, res) => {
   const resumeText = requireResume(await getResumeText(req));
   const jobDescription = requireJob(req.body.jobDescription);
 
@@ -535,7 +491,7 @@ ${jobDescription}
   res.json(insights);
 });
 
-app.post("/rewrite-plan", ...aiRoute, async (req, res) => {
+app.post("/rewrite-plan", ...applicationRoute, async (req, res) => {
   const resumeText = requireResume(await getResumeText(req));
   const jobDescription = requireJob(req.body.jobDescription);
   const insights = parseJsonField(req.body.resumeInsights);
@@ -799,7 +755,7 @@ ${jobDescription}
   return asStringArray(parsed.skills);
 }
 
-app.post("/rewrite", ...aiRoute, async (req, res) => {
+app.post("/rewrite", ...applicationRoute, async (req, res) => {
   const resumeText = requireResume(await getResumeText(req));
   const jobDescription = requireJob(req.body.jobDescription);
   const rewritePlan = parseJsonField(req.body.rewritePlan);
@@ -827,7 +783,7 @@ app.post("/rewrite", ...aiRoute, async (req, res) => {
   });
 });
 
-app.post("/interview", ...aiRoute, async (req, res) => {
+app.post("/interview", ...applicationRoute, async (req, res) => {
   const resumeText = requireResume(await getResumeText(req));
   const jobDescription = requireJob(req.body.jobDescription);
 
@@ -887,7 +843,7 @@ ${jobDescription}
   });
 });
 
-app.post("/cover-letter", ...aiRoute, async (req, res) => {
+app.post("/cover-letter", ...applicationRoute, async (req, res) => {
   const resumeText = requireResume(await getResumeText(req));
   const jobDescription = requireJob(req.body.jobDescription);
 
@@ -1145,7 +1101,7 @@ app.use((error, req, res, next) => {
     return res.status(400).json({ error: message });
   }
 
-  if (error instanceof HttpError) {
+  if (error instanceof HttpError || error.expose) {
     return res.status(error.status).json({ error: error.message });
   }
 
